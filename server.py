@@ -33,9 +33,63 @@ DATA_DIR = os.environ.get("DECLOUD_DADOS") or os.path.join(ROOT, "dados")
 DATA_FILE = os.path.join(DATA_DIR, "decloud.json")
 PORT = int(os.environ.get("PORT", "4531"))
 RC_PORT = int(os.environ.get("DECLOUD_RC_PORTA", str(PORT + 1)))
-RCLONE = os.environ.get("RCLONE") or os.path.expanduser("~/.local/bin/rclone")
+WINDOWS = os.name == "nt"
+
+
+def achar_rclone():
+    """RCLONE do ambiente, depois ~/.local/bin, rclone(.exe) ao lado deste arquivo e, por fim, o PATH."""
+    if os.environ.get("RCLONE"):
+        return os.environ["RCLONE"]
+    exe = "rclone.exe" if WINDOWS else "rclone"
+    for c in (os.path.expanduser(f"~/.local/bin/{exe}"), os.path.join(ROOT, exe)):
+        if os.path.exists(c):
+            return c
+    return shutil.which("rclone") or os.path.expanduser(f"~/.local/bin/{exe}")
+
+
+RCLONE = achar_rclone()
 HOME = os.path.expanduser("~")
-LOCAL = "local"  # nome da "conta" do próprio Mac
+LOCAL = "local"  # nome da "conta" do próprio computador
+ROTULO_LOCAL = "Este computador" if WINDOWS else "Este Mac"
+
+
+def rel_local(absoluto):
+    """Caminho absoluto do computador -> caminho do deCloud (barras '/', sem barra no começo).
+    Mac: /Users/x -> Users/x. Windows: C:\\Users\\x -> C:/Users/x."""
+    return absoluto.replace("\\", "/").lstrip("/")
+
+
+def abs_local(caminho):
+    """Caminho do deCloud -> caminho absoluto do computador."""
+    caminho = caminho.strip("/")
+    if WINDOWS:
+        if re.fullmatch(r"[A-Za-z]:", caminho):
+            caminho += "/"
+        return os.path.normpath(caminho)
+    return "/" + caminho
+
+
+def fs_rem(conta, caminho):
+    """(fs, remote) para o rclone. No Windows a conta local começa no disco: C:/Users -> ('C:/', 'Users')."""
+    caminho = (caminho or "").strip("/")
+    if conta != LOCAL:
+        return f"{conta}:", caminho
+    if WINDOWS:
+        disco, _, resto = caminho.partition("/")
+        return disco + "/", resto
+    return "/", caminho
+
+
+def fs_cheio(conta, caminho):
+    fs, rem = fs_rem(conta, caminho)
+    return fs + rem
+
+
+def discos():
+    """Raiz da conta local no Windows: os discos que existem."""
+    agora = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    return [{"Path": f"{l}:", "Name": f"{l}:", "IsDir": True, "Size": -1, "ModTime": agora, "MimeType": "inode/directory"}
+            for l in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{l}:\\")]
 
 RC_USER = "decloud"
 RC_PASS = secrets.token_urlsafe(24)
@@ -58,9 +112,9 @@ PADRAO = {
     "rev": 0,
     "fixados": [
         {"id": "fx-denoise", "nome": "deNoise", "conta": LOCAL,
-         "caminho": os.path.relpath(os.path.join(HOME, "deNoise"), "/")},
+         "caminho": rel_local(os.path.join(HOME, "deNoise"))},
         {"id": "fx-downloads", "nome": "Downloads", "conta": LOCAL,
-         "caminho": os.path.relpath(os.path.join(HOME, "Downloads"), "/")},
+         "caminho": rel_local(os.path.join(HOME, "Downloads"))},
     ],
     "recentes": [],
     "sincronizacoes": [],
@@ -110,7 +164,8 @@ def ligar_rclone():
          "--transfers", "6", "--checkers", "12", "--retries", "5", "--low-level-retries", "10",
          "--multi-thread-streams", "6", "--drive-chunk-size", "64M",
          "--log-level", "NOTICE"],
-        stdout=log, stderr=log, start_new_session=True)
+        stdout=log, stderr=log,
+        **({"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {"start_new_session": True}))
     for _ in range(50):
         try:
             rc("core/version", {})
@@ -142,12 +197,8 @@ def rc(cmd, params, timeout=600):
             raise RuntimeError(str(e)) from None
 
 
-def fs_de(conta):
-    return "/" if conta == LOCAL else f"{conta}:"
-
-
 def contas():
-    lista = [{"nome": LOCAL, "tipo": "local", "rotulo": "Este Mac"}]
+    lista = [{"nome": LOCAL, "tipo": "local", "rotulo": ROTULO_LOCAL}]
     try:
         cfg = subprocess.run([RCLONE, "config", "dump"], capture_output=True, text=True, timeout=10)
         dump = json.loads(cfg.stdout or "{}")
@@ -228,7 +279,6 @@ def juntar(caminho, nome):
 def copiar_ou_mover(itens, destino, mover=False):
     """itens: [{conta, caminho, pasta}]; destino: {conta, caminho} (pasta)."""
     criados = []
-    dfs = fs_de(destino["conta"])
     for it in itens:
         nome = it["caminho"].rstrip("/").split("/")[-1]
         alvo = juntar(destino.get("caminho", ""), nome)
@@ -236,33 +286,43 @@ def copiar_ou_mover(itens, destino, mover=False):
         dest_txt = f"{destino['conta']}:{alvo}"
         if it.get("pasta"):
             cmd = "sync/move" if mover else "sync/copy"
-            params = {"srcFs": fs_de(it["conta"]) + it["caminho"], "dstFs": dfs + alvo,
+            params = {"srcFs": fs_cheio(it["conta"], it["caminho"]), "dstFs": fs_cheio(destino["conta"], alvo),
                       "createEmptySrcDirs": True}
             if mover:
                 params["deleteEmptySrcDirs"] = True
         else:
             cmd = "operations/movefile" if mover else "operations/copyfile"
-            params = {"srcFs": fs_de(it["conta"]), "srcRemote": it["caminho"],
-                      "dstFs": dfs, "dstRemote": alvo}
+            sfs, srem = fs_rem(it["conta"], it["caminho"])
+            dfs, drem = fs_rem(destino["conta"], alvo)
+            params = {"srcFs": sfs, "srcRemote": srem, "dstFs": dfs, "dstRemote": drem}
         criados.append(iniciar_job("mover" if mover else "copiar", cmd, params, origem, dest_txt))
     return criados
 
 
 def apagar(itens):
-    """Arquivo do Mac vai para a Lixeira do Finder (dá para desfazer).
+    """Arquivo do computador vai para a Lixeira do Finder ou do Windows (dá para desfazer).
     Na nuvem, o rclone apaga pelo serviço: Drive, Dropbox, OneDrive e Box mandam para a lixeira deles."""
     feitos = []
     for it in itens:
         if it["conta"] == LOCAL:
-            alvo = "/" + it["caminho"].lstrip("/")
-            script = f'tell application "Finder" to delete (POSIX file {json.dumps(alvo)} as alias)'
-            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+            alvo = abs_local(it["caminho"])
+            if WINDOWS:
+                metodo = "DeleteDirectory" if os.path.isdir(alvo) else "DeleteFile"
+                script = ("Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::"
+                          f"{metodo}($env:DECLOUD_ALVO, 'OnlyErrorDialogs', 'SendToRecycleBin')")
+                r = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
+                                   env={**os.environ, "DECLOUD_ALVO": alvo}, creationflags=subprocess.CREATE_NO_WINDOW)
+            else:
+                script = f'tell application "Finder" to delete (POSIX file {json.dumps(alvo)} as alias)'
+                r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
             if r.returncode != 0:
                 raise RuntimeError(f"Não consegui mandar {alvo} para a Lixeira: {r.stderr.strip()}")
         elif it.get("pasta"):
-            rc("operations/purge", {"fs": fs_de(it["conta"]), "remote": it["caminho"]})
+            fs, rem = fs_rem(it["conta"], it["caminho"])
+            rc("operations/purge", {"fs": fs, "remote": rem})
         else:
-            rc("operations/deletefile", {"fs": fs_de(it["conta"]), "remote": it["caminho"]})
+            fs, rem = fs_rem(it["conta"], it["caminho"])
+            rc("operations/deletefile", {"fs": fs, "remote": rem})
         feitos.append(it["caminho"])
     return feitos
 
@@ -270,22 +330,23 @@ def apagar(itens):
 def renomear(conta, caminho, novo_nome, pasta):
     pai = caminho.rstrip("/").rsplit("/", 1)[0] if "/" in caminho.rstrip("/") else ""
     alvo = juntar(pai, novo_nome)
-    fs = fs_de(conta)
     if pasta:
         if conta == LOCAL:
-            os.rename("/" + caminho, "/" + alvo)
+            os.rename(abs_local(caminho), abs_local(alvo))
         else:
-            rc("sync/move", {"srcFs": fs + caminho, "dstFs": fs + alvo, "deleteEmptySrcDirs": True,
-                             "createEmptySrcDirs": True})
+            rc("sync/move", {"srcFs": fs_cheio(conta, caminho), "dstFs": fs_cheio(conta, alvo),
+                             "deleteEmptySrcDirs": True, "createEmptySrcDirs": True})
     else:
-        rc("operations/movefile", {"srcFs": fs, "srcRemote": caminho, "dstFs": fs, "dstRemote": alvo})
+        sfs, srem = fs_rem(conta, caminho)
+        dfs, drem = fs_rem(conta, alvo)
+        rc("operations/movefile", {"srcFs": sfs, "srcRemote": srem, "dstFs": dfs, "dstRemote": drem})
     return alvo
 
 
 def buscar(conta, caminho, texto, profundidade=6, limite=300):
     """Busca por nome (sem diferenciar maiúsculas nem acentos) dentro de uma pasta, até `profundidade` níveis."""
     resp = rc("operations/list", {
-        "fs": fs_de(conta) + caminho, "remote": "",
+        "fs": fs_cheio(conta, caminho), "remote": "",
         "opt": {"recurse": True, "noModTime": False, "noMimeType": True},
         "_config": {"MaxDepth": int(profundidade)},
     })
@@ -304,8 +365,8 @@ def sem_acento(s):
 def comparar(origem, destino):
     """Compara duas pastas sem mudar nada (para a tela Sincronizar e o MCP)."""
     resp = rc("operations/check", {
-        "srcFs": fs_de(origem["conta"]) + origem.get("caminho", ""),
-        "dstFs": fs_de(destino["conta"]) + destino.get("caminho", ""),
+        "srcFs": fs_cheio(origem["conta"], origem.get("caminho", "")),
+        "dstFs": fs_cheio(destino["conta"], destino.get("caminho", "")),
         "combined": True, "oneWay": False,
     })
     linhas = resp.get("combined") or []
@@ -322,8 +383,8 @@ def sincronizar(origem, destino, modo):
     """modo: copiar (só manda o que é novo ou mudou, não apaga nada) ou espelhar (destino fica idêntico,
     apaga o que sobra lá)."""
     cmd = {"copiar": "sync/copy", "espelhar": "sync/sync"}[modo]
-    params = {"srcFs": fs_de(origem["conta"]) + origem.get("caminho", ""),
-              "dstFs": fs_de(destino["conta"]) + destino.get("caminho", ""),
+    params = {"srcFs": fs_cheio(origem["conta"], origem.get("caminho", "")),
+              "dstFs": fs_cheio(destino["conta"], destino.get("caminho", "")),
               "createEmptySrcDirs": True}
     return iniciar_job(f"sincronizar ({modo})", cmd, params,
                        f"{origem['conta']}:{origem.get('caminho', '')}",
@@ -405,7 +466,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if url.path == "/api/dados":
             return self.send_json(200, ler_dados())
         if url.path == "/api/contas":
-            return self.send_json(200, {"contas": contas(), "home": HOME.lstrip("/"),
+            return self.send_json(200, {"contas": contas(), "home": rel_local(HOME), "windows": WINDOWS,
                                         "rclone": os.path.exists(RCLONE)})
         if url.path == "/api/transferencias":
             return self.send_json(200, {"itens": estado_transferencias()})
@@ -420,7 +481,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def arquivo(self, conta, caminho, baixar):
         """Entrega um arquivo para a pré-visualização (imagem, vídeo, áudio, PDF)."""
         if conta == LOCAL:
-            alvo = "/" + caminho
+            alvo = abs_local(caminho)
             if not os.path.isfile(alvo):
                 return self.send_json(404, {"erro": "arquivo não encontrado"})
             url = None
@@ -499,10 +560,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json(200, rc(b["cmd"], b.get("params") or {}))
             if caminho == "/api/listar":
                 conta, cam = b["conta"], b.get("caminho", "")
-                resp = rc("operations/list", {"fs": fs_de(conta), "remote": cam})
+                if WINDOWS and conta == LOCAL and not cam.strip("/"):
+                    return self.send_json(200, {"itens": discos()})
+                fs, rem = fs_rem(conta, cam)
+                resp = rc("operations/list", {"fs": fs, "remote": rem})
+                if conta == LOCAL and WINDOWS:  # Path volta relativo ao disco; o deCloud usa o caminho inteiro
+                    for it in resp.get("list") or []:
+                        it["Path"] = (fs + it["Path"]).rstrip("/")
                 return self.send_json(200, {"itens": resp.get("list") or []})
             if caminho == "/api/espaco":
-                return self.send_json(200, rc("operations/about", {"fs": fs_de(b["conta"])}, timeout=30))
+                fs = fs_rem(b["conta"], "C:" if WINDOWS else "")[0]
+                return self.send_json(200, rc("operations/about", {"fs": fs}, timeout=30))
             if caminho == "/api/copiar":
                 return self.send_json(200, {"itens": copiar_ou_mover(b["itens"], b["destino"], b.get("mover", False))})
             if caminho == "/api/apagar":
@@ -511,13 +579,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json(200, {"caminho": renomear(b["conta"], b["caminho"], b["nome"], b.get("pasta"))})
             if caminho == "/api/nova-pasta":
                 alvo = juntar(b.get("caminho", ""), b["nome"])
-                rc("operations/mkdir", {"fs": fs_de(b["conta"]), "remote": alvo})
+                fs, rem = fs_rem(b["conta"], alvo)
+                rc("operations/mkdir", {"fs": fs, "remote": rem})
                 return self.send_json(200, {"caminho": alvo})
             if caminho == "/api/buscar":
                 return self.send_json(200, {"itens": buscar(b["conta"], b.get("caminho", ""), b["texto"],
                                                             b.get("profundidade", 6))})
             if caminho == "/api/link":
-                r = rc("operations/publiclink", {"fs": fs_de(b["conta"]), "remote": b["caminho"]}, timeout=60)
+                fs, rem = fs_rem(b["conta"], b["caminho"])
+                r = rc("operations/publiclink", {"fs": fs, "remote": rem}, timeout=60)
                 return self.send_json(200, r)
             if caminho == "/api/comparar":
                 return self.send_json(200, comparar(b["origem"], b["destino"]))
@@ -530,8 +600,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 limpar_concluidas()
                 return self.send_json(200, {"ok": True})
             if caminho == "/api/finder":
-                alvo = "/" + b["caminho"].lstrip("/")
-                subprocess.run(["open", "-R", alvo] if b.get("revelar", True) else ["open", alvo])
+                alvo = abs_local(b["caminho"])
+                if WINDOWS:
+                    subprocess.run(["explorer", f"/select,{alvo}"] if b.get("revelar", True) else ["explorer", alvo])
+                else:
+                    subprocess.run(["open", "-R", alvo] if b.get("revelar", True) else ["open", alvo])
                 return self.send_json(200, {"ok": True})
             if caminho == "/api/conectar":
                 return self.send_json(200, {"id": conectar_conta(b["nome"], b["tipo"], b.get("params"))})
@@ -554,6 +627,9 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     srv = Servidor(("127.0.0.1", PORT), Handler)
     print(f"deCloud em http://localhost:{PORT}")
+    if "--abrir" in sys.argv:  # atalho do Windows: abre o navegador quando o servidor já está de pé
+        import webbrowser
+        threading.Timer(0.5, webbrowser.open, [f"http://localhost:{PORT}"]).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

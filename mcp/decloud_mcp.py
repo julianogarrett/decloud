@@ -20,6 +20,7 @@ RAIZ = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 PORTA = int(os.environ.get("DECLOUD_PORTA", "4531"))
 BASE = f"http://127.0.0.1:{PORTA}"
 LOCAL = "local"
+WINDOWS = os.name == "nt"
 
 
 # ---------------------------------------------------------------- servidor do app
@@ -46,8 +47,9 @@ def garantir_servidor():
     except (urllib.error.URLError, OSError, RuntimeError):
         pass
     env = dict(os.environ, PORT=str(PORTA))
-    subprocess.Popen(["/usr/bin/python3", "server.py"], cwd=RAIZ, env=env,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    extra = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {"start_new_session": True}
+    subprocess.Popen([sys.executable, "server.py"], cwd=RAIZ, env=env,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **extra)
     for _ in range(60):
         time.sleep(0.2)
         try:
@@ -66,32 +68,46 @@ def api(caminho, corpo=None, metodo=None, timeout=600):
 # ---------------------------------------------------------------- caminhos
 
 def local_rel(c):
-    return os.path.expanduser(c).lstrip("/")
+    return os.path.expanduser(c).replace("\\", "/").lstrip("/")
+
+
+def eh_local_absoluto(c):
+    """/Users/..., ~/... ou, no Windows, C:\\... / C:/..."""
+    return c.startswith(("/", "~")) or (len(c) >= 2 and c[1] == ":" and c[0].isalpha() and (len(c) == 2 or c[2] in "/\\"))
 
 
 def alvo(args, conta_k="conta", caminho_k="caminho"):
     """Aceita conta + caminho, ou um caminho só no formato `conta:pasta/arquivo`, ou um caminho
-    absoluto do Mac (`/Users/...` ou `~/...`), que vira a conta local."""
+    absoluto do computador (`/Users/...`, `~/...` ou `C:\\...`), que vira a conta local."""
     conta = (args.get(conta_k) or "").strip()
     cam = (args.get(caminho_k) or "").strip()
     if not conta:
-        if cam.startswith(("/", "~")):
+        if eh_local_absoluto(cam):
             conta = LOCAL
         elif ":" in cam:
             conta, cam = cam.split(":", 1)
         else:
             raise RuntimeError(f"Diga a conta ({conta_k}) ou use o formato conta:caminho.")
     if conta == LOCAL:
-        cam = local_rel(cam) if cam else os.path.expanduser("~").lstrip("/")
+        cam = local_rel(cam) if cam else local_rel(os.path.expanduser("~"))
     return conta, cam.strip("/")
 
 
-def fs_de(conta):
-    return "/" if conta == LOCAL else f"{conta}:"
+def fs_rem(conta, cam):
+    """(fs, remote) para o rclone; no Windows a conta local começa no disco (C:/Users -> 'C:/', 'Users')."""
+    cam = (cam or "").strip("/")
+    if conta != LOCAL:
+        return f"{conta}:", cam
+    if WINDOWS:
+        disco, _, resto = cam.partition("/")
+        return disco + "/", resto
+    return "/", cam
 
 
 def mostrar(conta, cam):
-    return ("/" + cam) if conta == LOCAL else f"{conta}:{cam}"
+    if conta == LOCAL:
+        return cam if WINDOWS else "/" + cam
+    return f"{conta}:{cam}"
 
 
 def tam(b):
@@ -104,7 +120,7 @@ def tam(b):
 
 
 def stat(conta, cam):
-    r = api("/api/rc", {"cmd": "operations/stat", "params": {"fs": fs_de(conta), "remote": cam}})
+    r = api("/api/rc", {"cmd": "operations/stat", "params": dict(zip(("fs", "remote"), fs_rem(conta, cam)))})
     if not r.get("item"):
         raise RuntimeError(f"Não achei {mostrar(conta, cam)}")
     return r["item"]
@@ -142,11 +158,18 @@ def t_fixados(a):
 
 def t_listar(a):
     conta, cam = alvo(a)
-    params = {"fs": fs_de(conta), "remote": cam}
+    if WINDOWS and conta == LOCAL and not cam:  # raiz = discos
+        itens = api("/api/listar", {"conta": conta, "caminho": ""})["itens"]
+        return "Discos:\n" + "\n".join(f"- {i['Name']}" for i in itens)
+    fs, rem = fs_rem(conta, cam)
+    params = {"fs": fs, "remote": rem}
     if a.get("recursivo"):
         params["opt"] = {"recurse": True}
         params["_config"] = {"MaxDepth": int(a.get("profundidade") or 3)}
     r = api("/api/rc", {"cmd": "operations/list", "params": params})
+    if WINDOWS and conta == LOCAL:  # Path volta relativo ao disco
+        for i in r.get("list") or []:
+            i["Path"] = fs + i["Path"]
     itens = [i for i in r.get("list") or [] if not i["Name"].startswith((".DS_Store", "._"))]
     if not a.get("ocultos"):
         itens = [i for i in itens if not i["Name"].startswith(".")]
@@ -175,7 +198,7 @@ def t_info(a):
     linhas = [f"{mostrar(conta, cam)}", f"tipo: {'pasta' if it['IsDir'] else it.get('MimeType', 'arquivo')}",
               f"modificado: {it.get('ModTime', '')}"]
     if it["IsDir"]:
-        s = api("/api/rc", {"cmd": "operations/size", "params": {"fs": fs_de(conta) + cam}}, timeout=900)
+        s = api("/api/rc", {"cmd": "operations/size", "params": {"fs": "".join(fs_rem(conta, cam))}}, timeout=900)
         linhas.append(f"conteúdo: {s.get('count')} arquivos, {tam(s.get('bytes'))}")
     else:
         linhas.append(f"tamanho: {tam(it.get('Size'))}")
@@ -184,7 +207,7 @@ def t_info(a):
 
 def t_criar_pasta(a):
     conta, cam = alvo(a)
-    api("/api/rc", {"cmd": "operations/mkdir", "params": {"fs": fs_de(conta), "remote": cam}})
+    api("/api/rc", {"cmd": "operations/mkdir", "params": dict(zip(("fs", "remote"), fs_rem(conta, cam)))})
     return f"Pasta criada: {mostrar(conta, cam)}"
 
 
@@ -301,7 +324,7 @@ def t_fixar(a):
 
 
 STR = {"type": "string"}
-CONTA = {"type": "string", "description": "nome da conta (veja listar_contas). 'local' = este Mac. Opcional se o caminho vier como conta:caminho ou /Users/..."}
+CONTA = {"type": "string", "description": "nome da conta (veja listar_contas). 'local' = este computador. Opcional se o caminho vier como conta:caminho ou /Users/..."}
 CAMINHO = {"type": "string", "description": "caminho dentro da conta, sem barra no começo (ex.: 'Clientes/Vivi'). Também aceita 'gdrive:Clientes/Vivi' ou '/Users/voce/...'"}
 
 FERRAMENTAS = [
@@ -375,7 +398,7 @@ def tratar(msg):
             "serverInfo": {"name": "decloud", "version": "1.0.0"},
             "instructions": "deCloud é o explorador de nuvens do Juliano (local, no Mac, com rclone por baixo). "
                             "Comece por listar_contas e listar_fixados. Caminhos: conta + caminho, ou 'conta:caminho', "
-                            "ou '/Users/...' para o Mac. Copiar/mover/sincronizar rodam em segundo plano: confira com "
+                            "ou '/Users/...' (Mac) / 'C:\\...' (Windows) para o computador. Copiar/mover/sincronizar rodam em segundo plano: confira com "
                             "transferencias. Não há ferramenta de apagar; espelhar exige comparar antes e o ok dele.",
         })
     if metodo == "ping":

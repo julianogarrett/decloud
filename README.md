@@ -1,9 +1,22 @@
 # deCloud
 
-Explorador de nuvens da deNoise, no lugar do Air Explorer. Roda inteiro no Mac, de graça,
+Explorador de nuvens da deNoise, no lugar do Air Explorer. Roda inteiro no computador (Windows ou Mac), de graça,
 com o [rclone](https://rclone.org) por baixo (`~/.local/bin/rclone`) e um MCP para o Claude.
 
-## Abrir
+## Abrir no Windows
+
+1. Instale o **Python 3** (python.org → Downloads; na instalação, marque **Add python.exe to PATH**).
+2. Instale o **rclone**: no PowerShell, `winget install Rclone.Rclone`. Ou baixe o zip em rclone.org/downloads
+   e ponha o `rclone.exe` dentro desta pasta, ao lado do `server.py`.
+3. Baixe este repositório (botão verde **Code → Download ZIP**) e descompacte.
+4. Dê dois cliques em `windows\Abrir-deCloud.bat`. O navegador abre em http://localhost:4531.
+   A janela preta precisa ficar aberta enquanto você usa; fechar desliga o deCloud.
+
+No Windows a conta local começa nos discos (C:, D:…), apagar manda para a Lixeira do Windows e
+“Mostrar no Explorador” abre a pasta. Os atalhos com ⌘ abaixo são **Ctrl** no Windows.
+As contas ficam no rclone (`%APPDATA%\rclone\rclone.conf`).
+
+## Abrir no Mac
 
 - App: `/Applications/deCloud.app` (ou `./mac/build.sh --instalar` para recompilar).
 - Navegador: `python3 server.py` → http://localhost:4531
@@ -32,7 +45,8 @@ com o [rclone](https://rclone.org) por baixo (`~/.local/bin/rclone`) e um MCP pa
 - `server.py`: servidor local (só 127.0.0.1) que liga o `rclone rcd` com senha sorteada e só repassa comandos permitidos.
 - `app/`: interface (HTML/JS puro + `heroui-bokashi.css`).
 - `mcp/decloud_mcp.py`: MCP (stdio, biblioteca padrão). Liga o servidor se ele estiver desligado.
-- `mac/`: janela nativa (WKWebView), ícone e build.
+- `mac/`: janela nativa do Mac (WKWebView), ícone e build.
+- `windows/Abrir-deCloud.bat`: liga o servidor e abre o navegador no Windows.
 - `dados/decloud.json`: fixados e sincronizações (backup diário em `dados/backups`). As contas ficam no rclone (`~/.config/rclone/rclone.conf`).
 
 ## Google Drive mais rápido

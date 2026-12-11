@@ -2,6 +2,13 @@
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LOCAL = 'local';
+// No Windows: Ctrl faz o papel do ⌘, e os textos falam de Explorador e Lixeira do Windows.
+const WIN = /Win/i.test(navigator.platform || navigator.userAgent);
+const cmd = (e) => cmd(e) || (WIN && e.ctrlKey);
+const atalho = (t) => (WIN ? t.replace('⇧⌘', 'Ctrl+Shift+').replace('⌘⌫', 'Ctrl+Del').replace('⌘', 'Ctrl+').replace('⇧', 'Shift+') : t);
+const SISTEMA = WIN
+  ? { computador: 'Este computador', explorador: 'Explorador', lixeira: 'Lixeira do Windows', rclone: '%APPDATA%\\rclone' }
+  : { computador: 'Este Mac', explorador: 'Finder', lixeira: 'Lixeira do Mac', rclone: '~/.config/rclone' };
 
 // ---------------------------------------------------------------- ícones
 const svg = (d, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
@@ -52,7 +59,7 @@ const PROVEDORES = {
   ftp: { nome: 'FTP', dica: 'Servidor FTP', campos: [['host', 'Servidor'], ['user', 'Usuário'], ['port', 'Porta (21)'], ['pass', 'Senha', 'password']] },
   webdav: { nome: 'WebDAV', dica: 'Nextcloud, ownCloud…', campos: [['url', 'Endereço (https://…)'], ['vendor', 'Tipo (nextcloud, owncloud, other)'], ['user', 'Usuário'], ['pass', 'Senha', 'password']] },
 };
-const nomeProvedor = (t) => (t === 'local' ? 'Este Mac' : PROVEDORES[t]?.nome || t);
+const nomeProvedor = (t) => (t === 'local' ? SISTEMA.computador : PROVEDORES[t]?.nome || t);
 
 // ---------------------------------------------------------------- formatação
 const fmtTam = (b) => {
@@ -272,7 +279,7 @@ $('#nav').addEventListener('contextmenu', (e) => {
       const nome = await perguntar('Renomear atalho', 'Só muda o nome no menu; a pasta continua igual.', f.nome);
       if (nome) salvarDados((d) => { d.fixados[i].nome = nome; }).then(renderNav);
     }],
-    f.conta === LOCAL && ['Mostrar no Finder', () => api('/api/finder', { caminho: f.caminho })],
+    f.conta === LOCAL && [`Mostrar no ${SISTEMA.explorador}`, () => api('/api/finder', { caminho: f.caminho })],
     '-',
     ['Desafixar', () => salvarDados((d) => d.fixados.splice(i, 1)).then(renderAll), 'perigo'],
   ]);
@@ -419,14 +426,14 @@ function renderPainel(p) {
     <div class="barra">
       <button class="icone-btn" data-acao="voltar" title="Voltar" ${p.hist.length ? '' : 'disabled'}>${I.voltar}</button>
       <button class="icone-btn" data-acao="avancar" title="Avançar" ${p.fut.length ? '' : 'disabled'}>${I.avancar}</button>
-      <button class="icone-btn" data-acao="subir" title="Pasta de cima (⌘↑)" ${p.caminho || p.busca ? '' : 'disabled'}>${I.subir}</button>
+      <button class="icone-btn" data-acao="subir" title="Pasta de cima (${atalho('⌘↑')})" ${p.caminho || p.busca ? '' : 'disabled'}>${I.subir}</button>
       <div class="migalhas">${mig}</div>
       <button class="icone-btn${fixo ? ' ligado' : ''}" data-acao="fixar" title="${fixo ? 'Desafixar esta pasta' : 'Fixar esta pasta no menu'}">${I.pino}</button>
-      <button class="icone-btn" data-acao="nova" title="Nova pasta (⇧⌘N)">${I.novaPasta}</button>
+      <button class="icone-btn" data-acao="nova" title="Nova pasta (${atalho('⇧⌘N')})">${I.novaPasta}</button>
       <button class="icone-btn" data-acao="vista" title="${p.vista === 'lista' ? 'Ver em grade' : 'Ver em lista'}">${p.vista === 'lista' ? I.grade : I.lista}</button>
-      <button class="icone-btn" data-acao="atualizar" title="Atualizar (⌘R)">${I.atualizar}</button>
+      <button class="icone-btn" data-acao="atualizar" title="Atualizar (${atalho('⌘R')})">${I.atualizar}</button>
     </div>
-    <div class="busca-linha"><span class="ico">${I.busca}</span><input class="filtro" placeholder="Filtrar esta pasta · ↵ busca nas subpastas (⌘F)" value="${esc(p.filtro)}" data-filtro></div>
+    <div class="busca-linha"><span class="ico">${I.busca}</span><input class="filtro" placeholder="Filtrar esta pasta · ↵ busca nas subpastas (${atalho('⌘F')})" value="${esc(p.filtro)}" data-filtro></div>
     ${corpo}
     <div class="rodape"><span>${nSel ? `${nSel} selecionado${nSel > 1 ? 's' : ''}${tamSel ? ' · ' + fmtTam(tamSel) : ''}` : `${total} ite${total === 1 ? 'm' : 'ns'}`}</span><span>${esc(conta ? nomeProvedor(conta.tipo) : '')}</span></div>`;
 }
@@ -463,7 +470,7 @@ $('#paineis').addEventListener('click', (e) => {
   if (linha) {
     // duplo clique feito à mão: o primeiro clique redesenha a lista e o navegador perde o dblclick
     const agora = Date.now();
-    const duplo = ultimoClique.caminho === linha.dataset.p && agora - ultimoClique.t < 450 && !e.metaKey && !e.shiftKey;
+    const duplo = ultimoClique.caminho === linha.dataset.p && agora - ultimoClique.t < 450 && !cmd(e) && !e.shiftKey;
     ultimoClique = { caminho: duplo ? null : linha.dataset.p, t: agora };
     if (duplo) return abrirItem(p, achar(p, linha.dataset.p));
     return selecionar(p, linha.dataset.p, e);
@@ -477,9 +484,9 @@ function selecionar(p, caminho, e) {
   if (e.shiftKey && p.ancora) {
     const a = vis.indexOf(p.ancora);
     const b = vis.indexOf(caminho);
-    if (!e.metaKey) p.sel.clear();
+    if (!cmd(e)) p.sel.clear();
     for (let k = Math.min(a, b); k <= Math.max(a, b); k++) p.sel.add(vis[k]);
-  } else if (e.metaKey) {
+  } else if (cmd(e)) {
     p.sel.has(caminho) ? p.sel.delete(caminho) : p.sel.add(caminho);
     p.ancora = caminho;
   } else {
@@ -598,7 +605,7 @@ async function transferir(itens, destino, mover = false) {
 // ---------------------------------------------------------------- menu de contexto
 function menu(x, y, itens) {
   const m = $('#menu');
-  m.innerHTML = itens.filter(Boolean).map((it, k) => (it === '-' ? '<hr>' : `<button data-k="${k}" class="${it[2] || ''}">${esc(it[0])}${it[3] ? `<kbd>${it[3]}</kbd>` : ''}</button>`)).join('');
+  m.innerHTML = itens.filter(Boolean).map((it, k) => (it === '-' ? '<hr>' : `<button data-k="${k}" class="${it[2] || ''}">${esc(it[0])}${it[3] ? `<kbd>${atalho(it[3])}</kbd>` : ''}</button>`)).join('');
   const lista = itens.filter(Boolean);
   m.hidden = false;
   const r = m.getBoundingClientRect();
@@ -629,7 +636,7 @@ $('#paineis').addEventListener('contextmenu', (e) => {
       [estaFixado(p.conta, p.caminho) >= 0 ? 'Desafixar esta pasta' : 'Fixar esta pasta', () => alternarFixado(p.conta, p.caminho)],
       ['Atualizar', () => carregar(p), '', '⌘R'],
       [S.ocultos ? 'Esconder arquivos ocultos' : 'Mostrar arquivos ocultos', () => { S.ocultos = !S.ocultos; localStorage.setItem('decloud:ocultos', S.ocultos ? '1' : ''); renderAll(); }, '', '⇧⌘.'],
-      p.conta === LOCAL && ['Abrir no Finder', () => api('/api/finder', { caminho: p.caminho, revelar: false })],
+      p.conta === LOCAL && [`Abrir no ${SISTEMA.explorador}`, () => api('/api/finder', { caminho: p.caminho, revelar: false })],
     ]);
   }
   menu(e.clientX, e.clientY, [
@@ -643,7 +650,7 @@ $('#paineis').addEventListener('contextmenu', (e) => {
     um?.IsDir && [estaFixado(p.conta, um.Path) >= 0 ? 'Desafixar' : 'Fixar no menu', () => alternarFixado(p.conta, um.Path)],
     um && ['Renomear', () => renomear(p, um), '', 'F2'],
     um && p.conta !== LOCAL && ['Copiar link de compartilhamento', () => linkPublico(p.conta, um)],
-    p.conta === LOCAL && ['Mostrar no Finder', () => api('/api/finder', { caminho: sel[0].Path })],
+    p.conta === LOCAL && [`Mostrar no ${SISTEMA.explorador}`, () => api('/api/finder', { caminho: sel[0].Path })],
     ['Copiar caminho', () => navigator.clipboard.writeText(sel.map((it) => (p.conta === LOCAL ? '/' : `${p.conta}:`) + it.Path).join('\n')).then(() => toast('Caminho copiado'))],
     '-',
     ['Apagar', () => apagar(p, sel), 'perigo', '⌘⌫'],
@@ -663,7 +670,7 @@ async function renomear(p, it) {
 
 async function apagar(p, sel) {
   if (!sel.length) return;
-  const ondeVai = p.conta === LOCAL ? 'vai para a Lixeira do Mac' : `vai para a lixeira do ${nomeProvedor(contaInfo(p.conta)?.tipo)} (se o serviço tiver lixeira)`;
+  const ondeVai = p.conta === LOCAL ? `vai para a ${SISTEMA.lixeira}` : `vai para a lixeira do ${nomeProvedor(contaInfo(p.conta)?.tipo)} (se o serviço tiver lixeira)`;
   const nomes = sel.length === 1 ? `“${sel[0].Name}”` : `${sel.length} itens`;
   if (!confirm(`Apagar ${nomes}? O que for apagado ${ondeVai}.`)) return;
   try {
@@ -693,16 +700,16 @@ document.addEventListener('keydown', (e) => {
   const sel = [...p.sel].map((c) => achar(p, c)).filter(Boolean);
   const outro = S.modo > 1 ? S.paineis[1 - S.foco] : null;
   const k = e.key;
-  if (e.metaKey && (k === '1' || k === '2')) { e.preventDefault(); return setModo(Number(k)); }
+  if (cmd(e) && (k === '1' || k === '2')) { e.preventDefault(); return setModo(Number(k)); }
   if (k === 'Tab' && S.modo > 1) { e.preventDefault(); S.foco = 1 - S.foco; return renderAll(); }
-  if (e.metaKey && e.shiftKey && k === '.') { e.preventDefault(); S.ocultos = !S.ocultos; localStorage.setItem('decloud:ocultos', S.ocultos ? '1' : ''); return renderAll(); }
-  if (e.metaKey && k === 'r') { e.preventDefault(); return carregar(p, { manterSel: true }); }
-  if (e.metaKey && k === 'ArrowUp') { e.preventDefault(); return subir(p); }
-  if (e.metaKey && e.shiftKey && k.toLowerCase() === 'n') { e.preventDefault(); return novaPasta(p); }
-  if (e.metaKey && k === 'a') { e.preventDefault(); p.sel = new Set(vis.map((x) => x.Path)); return renderPainel(p); }
-  if (e.metaKey && k === 'f') { e.preventDefault(); return document.querySelector(`.painel[data-i="${S.foco}"] [data-filtro]`)?.focus(); }
-  if (k === 'Backspace' && e.metaKey) { e.preventDefault(); return apagar(p, sel); }
-  if (k === 'Backspace' || (k === '[' && e.metaKey)) { e.preventDefault(); return voltar(p); }
+  if (cmd(e) && e.shiftKey && k === '.') { e.preventDefault(); S.ocultos = !S.ocultos; localStorage.setItem('decloud:ocultos', S.ocultos ? '1' : ''); return renderAll(); }
+  if (cmd(e) && k === 'r') { e.preventDefault(); return carregar(p, { manterSel: true }); }
+  if (cmd(e) && k === 'ArrowUp') { e.preventDefault(); return subir(p); }
+  if (cmd(e) && e.shiftKey && k.toLowerCase() === 'n') { e.preventDefault(); return novaPasta(p); }
+  if (cmd(e) && k === 'a') { e.preventDefault(); p.sel = new Set(vis.map((x) => x.Path)); return renderPainel(p); }
+  if (cmd(e) && k === 'f') { e.preventDefault(); return document.querySelector(`.painel[data-i="${S.foco}"] [data-filtro]`)?.focus(); }
+  if (k === 'Backspace' && cmd(e)) { e.preventDefault(); return apagar(p, sel); }
+  if (k === 'Backspace' || (k === '[' && cmd(e))) { e.preventDefault(); return voltar(p); }
   if (k === 'Enter' && sel.length === 1) { e.preventDefault(); return abrirItem(p, sel[0]); }
   if (k === ' ' && sel.length === 1 && !sel[0].IsDir) { e.preventDefault(); return previsualizar(p.conta, sel[0]); }
   if (k === 'F2' && sel.length === 1) { e.preventDefault(); return renomear(p, sel[0]); }
@@ -813,7 +820,7 @@ function abrirConectar() {
   const desenhar = () => {
     const pv = PROVEDORES[tipo];
     const sugestao = { drive: 'gdrive', onedrive: 'onedrive', dropbox: 'dropbox' }[tipo] || tipo;
-    abrirModal(`<h3>Conectar conta</h3><p class="sub">A conta fica guardada no rclone deste Mac (~/.config/rclone). Nada passa por servidor da deNoise.</p>
+    abrirModal(`<h3>Conectar conta</h3><p class="sub">A conta fica guardada no rclone deste computador (${SISTEMA.rclone}). Nada passa por servidor da deNoise.</p>
       <div class="provedores">${Object.entries(PROVEDORES).map(([k, v]) => `<button class="prov${k === tipo ? ' ativo' : ''}" data-tipo="${k}"><b>${v.nome}</b><small>${v.dica}</small></button>`).join('')}</div>
       <form id="f-con" style="margin-top:16px">
         <div class="campo"><label>Nome curto da conta (sem espaço)</label><input name="nome" value="${sugestao}" pattern="[A-Za-z0-9_\\-]+" required></div>
