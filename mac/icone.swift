@@ -1,4 +1,4 @@
-// Ícone do deCloud (1024 px): nuvem kumo vermelha com espirais sobre quadrado off-black.
+// Ícone do deCloud (1024 px): nuvem vermelha com contorno claro sobre quadrado off-black.
 // Uso: swift icone.swift <saida.png>
 import Foundation
 import CoreGraphics
@@ -27,38 +27,21 @@ ctx.setFillColor(rgb(0x0B0B0C))
 ctx.fillPath()
 ctx.restoreGState()
 
-// símbolo: nuvem kumo (Karakurenai) com contorno washi e dois espirais claros, mesma do SVG da marca
-// (viewBox 100). Corpo = retângulo arredondado + três círculos; espirais = meios círculos encadeados.
+// símbolo: nuvem vermelha (Karakurenai) com contorno washi, mesma do SVG da marca (viewBox 100):
+// retângulo arredondado na base + três círculos. Contorno = as formas traçadas largas por baixo.
 let u = 824.0 / 100.0
 func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: 100 + x * u, y: 100 + y * u) }
 func nuvem() -> CGPath {
   let c = CGMutablePath()
-  c.addPath(CGPath(roundedRect: CGRect(origin: p(14, 54), size: CGSize(width: 72 * u, height: 22 * u)),
-                   cornerWidth: 11 * u, cornerHeight: 11 * u, transform: nil))
-  for (x, y, r) in [(30.0, 56.0, 14.0), (50.0, 42.0, 18.0), (71.0, 54.0, 14.0)] {
+  c.addPath(CGPath(roundedRect: CGRect(origin: p(16, 50), size: CGSize(width: 68 * u, height: 24 * u)),
+                   cornerWidth: 12 * u, cornerHeight: 12 * u, transform: nil))
+  for (x, y, r) in [(34.0, 50.0, 15.0), (56.0, 41.0, 19.0), (73.0, 54.0, 12.0)] {
     c.addEllipse(in: CGRect(origin: p(x - r, y - r), size: CGSize(width: 2 * r * u, height: 2 * r * u)))
   }
   return c
 }
-// espiral: cada trecho é (centro x, centro y, raio, ângulo inicial, ângulo final), ângulos do SVG (y para baixo)
-func espiral(_ trechos: [(Double, Double, Double, Double, Double)]) -> CGPath {
-  let c = CGMutablePath()
-  var primeiro = true
-  for (cx, cy, r, a0, a1) in trechos {
-    for i in 0...48 {
-      let t = (a0 + (a1 - a0) * Double(i) / 48) * .pi / 180
-      let q = p(cx + r * cos(t), cy + r * sin(t))
-      if primeiro { c.move(to: q); primeiro = false } else { c.addLine(to: q) }
-    }
-  }
-  return c
-}
-let washi = rgb(0xF3EEE3)
-ctx.addPath(nuvem()); ctx.setStrokeColor(washi); ctx.setLineWidth(9 * u); ctx.setLineJoin(.round); ctx.strokePath()
+ctx.addPath(nuvem()); ctx.setStrokeColor(rgb(0xF3EEE3)); ctx.setLineWidth(9 * u); ctx.setLineJoin(.round); ctx.strokePath()
 ctx.addPath(nuvem()); ctx.setFillColor(rgb(0xC91F37)); ctx.fillPath()
-ctx.setLineCap(.round); ctx.setLineWidth(2.6 * u); ctx.setStrokeColor(washi)
-ctx.addPath(espiral([(50, 44, 10, 0, -180), (46.5, 44, 6.5, 180, 0), (50, 44, 3, 0, -180)])); ctx.strokePath()
-ctx.addPath(espiral([(72, 59, 7, 180, 360), (74.5, 59, 4.5, 0, 180), (72, 59, 2, 180, 360)])); ctx.strokePath()
 
 let destino = CGImageDestinationCreateWithURL(URL(fileURLWithPath: saida) as CFURL, UTType.png.identifier as CFString, 1, nil)!
 CGImageDestinationAddImage(destino, ctx.makeImage()!, nil)
